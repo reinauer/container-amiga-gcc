@@ -160,13 +160,11 @@ Options:
                              v16.2-rc21) of the main repository, with every
                              module at its m68k-amigaos-gcc-TAG tag instead of
                              its branch; needs exactly one --version
-  --threads MODEL            m68k-amigaos: gcc thread model, no, amigaos or
-                             posix (default: the Makefile's, amigaos), for GCC 16.2
+  --threads MODEL            m68k-amigaos: gcc thread model, no or amigaos
+                             (default: the Makefile's, amigaos), for GCC 16.2
                              and later; older versions build with no.
-                             amigaos and posix give C++ std::thread,
-                             std::mutex and per-thread thread_local: amigaos
-                             in libgcc, posix through libpthread, which
-                             clib2 programs can't use
+                             amigaos gives C++ std::thread, std::mutex and
+                             per-thread thread_local
   --cc PATH_OR_NAME          Host C compiler (default: gcc; newest gcc-NN on macOS)
   --cxx PATH_OR_NAME         Host C++ compiler (default: g++; newest g++-NN on macOS)
 ${package_option}
@@ -384,10 +382,10 @@ parse_args() {
 
   case "$THREADS_OPTION" in
     "") ;;
-    no | amigaos | posix)
+    no | amigaos)
       [[ "$TARGET" == "m68k-amigaos" ]] || die "--threads is for m68k-amigaos only"
       ;;
-    *) die "unknown thread model '${THREADS_OPTION}'; use no, amigaos or posix" ;;
+    *) die "unknown thread model '${THREADS_OPTION}'; use no or amigaos" ;;
   esac
 
   if [[ "$RELEASE_TAG_GIVEN" -eq 1 ]]; then
@@ -423,7 +421,7 @@ threads_for_version() {
   local version="$1"
 
   case "$THREADS_OPTION" in
-    "" | amigaos | posix)
+    "" | amigaos)
       if (( ${version%%.*} >= 16 )); then
         printf '%s\n' "$THREADS_OPTION"
       else
@@ -1144,9 +1142,9 @@ verify_vbcc() (
   done
 )
 
-# With a thread model, C++ threads link without -lpthread, for nix20 and
-# newlib.  Not with clib2 for posix: libpthread is built against libnix, and
-# its pthread.h stops a clib2 build.
+# With the amigaos thread model, C++ threads link without -lpthread, for
+# nix20 and newlib.  Not with clib2, which has no sysconf()
+# (AmigaPorts/m68k-amigaos-gcc#316).
 verify_threads() (
   local prefix="$1"
   local tmpdir crt
@@ -1196,7 +1194,7 @@ verify_prefix() {
   [[ -x "${prefix}/bin/vasmppc_std" ]] || die "missing vasmppc_std in ${prefix}"
   [[ -f "${prefix}/m68k-amigaos/include/png.h" ]] || die "missing png.h in ${prefix}"
   [[ -x "${prefix}/bin/gencrc" ]] || die "missing gencrc in ${prefix}"
-  if [[ "$THREADS" == amigaos || "$THREADS" == posix ]]; then
+  if [[ "$THREADS" == amigaos ]]; then
     verify_threads "$prefix"
   fi
   if [[ "$INSTALL_AMITOOLS" -eq 1 ]]; then
