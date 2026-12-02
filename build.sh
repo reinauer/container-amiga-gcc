@@ -588,7 +588,11 @@ configure_macos_tools() {
   readline_prefix="$(brew_prefix readline)"
 
   prepend_unique_path "${make_prefix}/libexec/gnubin"
-  prepend_unique_path "${gnu_sed_prefix}/libexec/gnubin"
+  # m68k-amigaos-gcc's Makefile works with BSD sed; the ppc-amigaos build
+  # runs binutils' and GCC's own makefiles, and keeps GNU sed.
+  if [[ "$TARGET" == "ppc-amigaos" ]]; then
+    prepend_unique_path "${gnu_sed_prefix}/libexec/gnubin"
+  fi
   prepend_unique_path "${bison_prefix}/bin"
   prepend_unique_path "${flex_prefix}/bin"
   prepend_unique_path "${gettext_prefix}/bin"
@@ -680,7 +684,11 @@ configure_linux_tools() {
 
   command -v git >/dev/null 2>&1 || die "git not found"
   command -v curl >/dev/null 2>&1 || die "curl not found"
-  command -v makeinfo >/dev/null 2>&1 || die "makeinfo not found; install the texinfo package"
+  # m68k-amigaos-gcc's Makefile builds with MAKEINFO=true; in the ppc-amigaos
+  # build, binutils and GCC may regenerate their manuals.
+  if [[ "$TARGET" == "ppc-amigaos" ]]; then
+    command -v makeinfo >/dev/null 2>&1 || die "makeinfo not found; install the texinfo package"
+  fi
   command -v srec_cat >/dev/null 2>&1 || die "srec_cat not found; install the srecord package"
   command -v python3 >/dev/null 2>&1 || die "python3 not found"
   command -v perl >/dev/null 2>&1 || die "perl not found"
