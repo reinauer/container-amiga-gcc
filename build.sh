@@ -863,6 +863,9 @@ prepare_source() {
     if [[ -n "$RELEASE_TAG" && ! -x "${src}/scripts/checkout" ]]; then
       die "release ${RELEASE_TAG} predates scripts/checkout, which make v needs; use v16.2-rc18 or later"
     fi
+    if [[ -n "$RELEASE_TAG" ]] && ! grep -q '^flexcat:' "${src}/Makefile"; then
+      die "release ${RELEASE_TAG} predates make flexcat; use v16.2-rc27 or later"
+    fi
   else
     log "Reusing source tree ${src}"
     warn_if_reused_checkout_stale "$src" "amiga-gcc"
@@ -1096,9 +1099,8 @@ build_gcc_version() {
     NDK="$ndk" PREFIX="$prefix" RANLIB=m68k-amigaos-ranlib
   verify_default_libstubs_archive "$prefix"
 
-  log "Installing SDKs for GCC ${version}"
-  make_amiga_parallel "$src" all-sdk NDK="$ndk" PREFIX="$prefix"
-  "${SCRIPT_DIR}/install_flexcat.sh" "$prefix"
+  log "Installing SDKs and FlexCat for GCC ${version}"
+  make_amiga_parallel "$src" all-sdk flexcat NDK="$ndk" PREFIX="$prefix"
 
   build_vlink_and_vbcc "$src" "$prefix" "$ndk"
   ppc_install_vasm "$prefix"
