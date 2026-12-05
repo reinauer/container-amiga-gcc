@@ -146,29 +146,8 @@ jobs:
           GCC_VERSION: ${{ matrix.toolchain.version }}
           NAME: ${{ matrix.toolchain.name }}
         run: |
-          workdir="$RUNNER_TEMP/$NAME-gcc-$GCC_VERSION"
-          diagnostics="$RUNNER_TEMP/build-diagnostics"
-          mkdir -p "$diagnostics"
-
-          # Record the actual checkouts: make update follows upstream branches.
-          for repo in "$GITHUB_WORKSPACE" "$workdir"/* "$workdir"/*/projects/*; do
-            if [[ -d "$repo/.git" ]]; then
-              printf '\n%s\n' "$repo"
-              git -C "$repo" rev-parse HEAD || true
-              git -C "$repo" status --short || true
-            fi
-          done > "$diagnostics/source-revisions.txt"
-
-          # Preserve directory names to distinguish multilib config logs.
-          if [[ -d "$workdir" ]]; then
-            while IFS= read -r -d '' file; do
-              dest="$diagnostics/${file#"$workdir/"}"
-              mkdir -p "$(dirname "$dest")"
-              cp "$file" "$dest"
-            done < <(find "$workdir" -type d -name .git -prune -o \
-              -type f \( -name config.log -o -path '*/log/*.log' \
-              -o -name .manifest -o -name .repos -o -name default-repos \) -print0)
-          fi
+          .github/scripts/collect-build-diagnostics.sh \
+            "$RUNNER_TEMP/$NAME-gcc-$GCC_VERSION" "$RUNNER_TEMP/build-diagnostics"
 
       - name: Upload build failure diagnostics
         if: failure() && steps.build.outcome == 'failure'
@@ -221,10 +200,108 @@ jobs:
           archive: false
           if-no-files-found: error
 
+  # GCC 16.2 that runs on AmigaOS itself (68040 with FPU), as an .lha. It is
+  # a Canadian cross whose target libraries the Linux m68k-amigaos cross
+  # toolchain of this run compiles, and from a release tag it is built from
+  # that release too.
+  native:
+    needs:
+      - metadata
+      - build
+    name: amigaos-m68k m68k-amigaos GCC 16.2
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      ARCHIVE_OS: amigaos-m68k
+      BUILD_DATE: ${{ needs.metadata.outputs.build_date }}
+      GCC_VERSION: "16.2"
+      NAME: amiga
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Download the Linux cross toolchain
+        uses: actions/download-artifact@v8
+        with:
+          name: amiga-gcc-16.2-${{ needs.metadata.outputs.build_date }}-linux-x86_64.tar.xz
+          path: ${{ runner.temp }}/bootstrap
+
+      # At the path it was built for, where its Vamos venv works too.
+      - name: Install it as the bootstrap toolchain
+        run: |
+          prefix="/opt/$NAME-$GCC_VERSION-$BUILD_DATE"
+          sudo tar -C / -xJf \
+            "$RUNNER_TEMP/bootstrap/$NAME-gcc-$GCC_VERSION-$BUILD_DATE-linux-x86_64.tar.xz"
+          rm -rf -- "$RUNNER_TEMP/bootstrap"
+          test "$("$prefix/bin/m68k-amigaos-gcc" -dumpmachine)" = m68k-amigaos
+          echo "BOOTSTRAP_PREFIX=$prefix" >> "$GITHUB_ENV"
+
+      - name: Build toolchain
+        id: build
+        env:
+          RELEASE_TAG: ${{ needs.metadata.outputs.release_tag }}
+        run: |
+          version_args=(--version "$GCC_VERSION")
+          if [[ -n "$RELEASE_TAG" ]]; then
+            version_args+=(--release-tag "$RELEASE_TAG")
+          fi
+          ./build.sh \
+            --host m68k-amigaos \
+            --bootstrap-prefix "$BOOTSTRAP_PREFIX" \
+            "${version_args[@]}" \
+            --date "$BUILD_DATE" \
+            --prefix-root /opt/amigaos \
+            --prefix-template "$NAME-{version}-{date}" \
+            --workdir "$RUNNER_TEMP/native-gcc-$GCC_VERSION"
+
+      - name: Collect build failure diagnostics
+        if: failure() && steps.build.outcome == 'failure'
+        run: |
+          .github/scripts/collect-build-diagnostics.sh \
+            "$RUNNER_TEMP/native-gcc-$GCC_VERSION" "$RUNNER_TEMP/build-diagnostics"
+
+      - name: Upload build failure diagnostics
+        if: failure() && steps.build.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-diagnostics-${{ env.ARCHIVE_OS }}-${{ env.NAME }}-gcc-${{ env.GCC_VERSION }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/build-diagnostics/
+          include-hidden-files: true
+          if-no-files-found: error
+
+      # The archive holds the prefix directory, such as amiga-16.2-20261201,
+      # to unpack anywhere on the Amiga.
+      - name: Create toolchain archive
+        id: archive
+        run: |
+          prefix_name="$NAME-$GCC_VERSION-$BUILD_DATE"
+          archive="$RUNNER_TEMP/$NAME-gcc-$GCC_VERSION-$BUILD_DATE-$ARCHIVE_OS.lha"
+          lha="$BOOTSTRAP_PREFIX/bin/lha"
+
+          rm -rf -- "$RUNNER_TEMP/native-gcc-$GCC_VERSION"
+          (cd /opt/amigaos && "$lha" aq "$archive" "$prefix_name")
+
+          verify_dir="$RUNNER_TEMP/archive-check"
+          mkdir -p "$verify_dir"
+          (cd "$verify_dir" && "$lha" xq "$archive")
+          file "$verify_dir/$prefix_name/bin/m68k-amigaos-gcc" | grep -q 'AmigaOS loadseg'
+          test -f "$verify_dir/$prefix_name/m68k-amigaos/lib/libstubs.a"
+
+          echo "path=$archive" >> "$GITHUB_OUTPUT"
+
+      - name: Upload toolchain archive
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.archive.outputs.path }}
+          archive: false
+          if-no-files-found: error
+
   release:
     needs:
       - metadata
       - build
+      - native
     # Pushes to main only keep the archives as run artifacts; releases are
     # cut deliberately from a manual run.
     if: github.event_name == 'workflow_dispatch' && inputs.release
@@ -248,16 +325,23 @@ jobs:
           RELEASE_TAG: ${{ needs.metadata.outputs.release_tag }}
         run: |
           tag="v${BUILD_DATE:0:4}-${BUILD_DATE:4:2}-${BUILD_DATE:6:2}"
-          archives=(dist/*.tar.xz)
-          if [[ ! -e "${archives[0]}" ]]; then
+          shopt -s nullglob
+          archives=(dist/*.tar.xz dist/*.lha)
+          if [[ ${#archives[@]} -eq 0 ]]; then
             echo "No toolchain archives found" >&2
             exit 1
           fi
 
-          # Say which release tag GCC 16.2 came from, if any, ahead of the
-          # generated notes.
+          # Say which release tag GCC 16.2 came from, if any, and what the
+          # .lha is, ahead of the generated notes.
           notes="$(gh api "repos/${GH_REPO}/releases/generate-notes" \
             -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" --jq .body)"
+          native=(dist/*-amigaos-m68k.lha)
+          if [[ ${#native[@]} -gt 0 ]]; then
+            notes="\`${native[0]#dist/}\` is GCC 16.2 that runs on AmigaOS itself, on a 68040 or 68060 with FPU.
+
+          ${notes}"
+          fi
           if [[ -n "$RELEASE_TAG" ]]; then
             notes="GCC 16.2 for m68k-amigaos and ppc-amigaos is built from [AmigaPorts/m68k-amigaos-gcc ${RELEASE_TAG}](https://github.com/AmigaPorts/m68k-amigaos-gcc/releases/tag/${RELEASE_TAG}); the other versions from their branches.
 

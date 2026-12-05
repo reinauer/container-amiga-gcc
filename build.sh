@@ -49,6 +49,11 @@ VERSION_SPECS=()
 BINUTILS_REF=""
 SDK_VERSION="54.16"
 SDK_ARCHIVE=""
+# --host m68k-amigaos builds a toolchain that runs on AmigaOS itself, a
+# Canadian cross that compiles its target libraries with BOOTSTRAP_PREFIX's
+# m68k-amigaos cross compiler of the same GCC version.
+HOSTED_ON=""
+BOOTSTRAP_PREFIX=""
 
 APT_PACKAGES=(
   apt-utils
@@ -160,6 +165,15 @@ Options:
                              v16.2-rc21) of the main repository, with every
                              module at its m68k-amigaos-gcc-TAG tag instead of
                              its branch; needs exactly one --version
+  --host m68k-amigaos        m68k-amigaos, on Linux: build a toolchain that runs
+                             on AmigaOS (68040 with FPU) instead of on this
+                             machine, compiling its target libraries with
+                             the cross compiler of --bootstrap-prefix; one
+                             --version at a time.  Default prefix template:
+                             amiga-native-v{version}-{date}
+  --bootstrap-prefix DIR     With --host: the m68k-amigaos cross toolchain of
+                             the same GCC version to build with (default: the
+                             one whose m68k-amigaos-gcc is on PATH)
   --threads MODEL            m68k-amigaos: gcc thread model, no or amigaos
                              (default: the Makefile's, amigaos), for GCC 16.2
                              and later; older versions build with no.
@@ -184,6 +198,7 @@ Examples:
   ./build.sh --cc gcc-12 --cxx g++-12
   ./build.sh --version 16.2 --prefix /opt/amiga-16.2
   ./build.sh --version 16.2 --release-tag v16.2-rc21
+  ./build.sh --version 16.2 --host m68k-amigaos --bootstrap-prefix /opt/amiga-16.2
   ./build.sh --target ppc-amigaos --prefix /opt/amiga-ppc
 EOF
 }
@@ -276,6 +291,16 @@ parse_args() {
         THREADS_OPTION="$2"
         shift 2
         ;;
+      --host)
+        [[ $# -ge 2 ]] || die "--host requires a value"
+        HOSTED_ON="$2"
+        shift 2
+        ;;
+      --bootstrap-prefix)
+        [[ $# -ge 2 ]] || die "--bootstrap-prefix requires a value"
+        BOOTSTRAP_PREFIX="${2%/}"
+        shift 2
+        ;;
       --prefix-root)
         [[ $# -ge 2 ]] || die "--prefix-root requires a value"
         PREFIX_ROOT="${2%/}"
@@ -354,12 +379,25 @@ parse_args() {
     esac
   done
 
+  case "$HOSTED_ON" in
+    "") [[ -z "$BOOTSTRAP_PREFIX" ]] || die "--bootstrap-prefix is for --host only" ;;
+    m68k-amigaos)
+      [[ "$TARGET" == "m68k-amigaos" ]] || die "--host is for --target m68k-amigaos only"
+      [[ "$BUILD_HOST" == "linux" ]] || die "--host builds on Linux only"
+      [[ ${#VERSION_SPECS[@]} -le 1 ]] || die "--host builds one --version at a time"
+      [[ -z "$DEFAULT_SYMLINK_VERSION" ]] || die "--link-default is not for --host builds"
+      ;;
+    *) die "unknown host '${HOSTED_ON}'; use m68k-amigaos" ;;
+  esac
+
   case "$TARGET" in
     m68k-amigaos)
       if [[ ${#VERSION_SPECS[@]} -eq 0 ]]; then
         VERSION_SPECS=("16.2")
       fi
-      if [[ -z "$PREFIX_TEMPLATE" ]]; then
+      if [[ -z "$PREFIX_TEMPLATE" && -n "$HOSTED_ON" ]]; then
+        PREFIX_TEMPLATE="amiga-native-v{version}-{date}"
+      elif [[ -z "$PREFIX_TEMPLATE" ]]; then
         PREFIX_TEMPLATE="amiga-v{version}-{date}"
       fi
       ;;
@@ -1114,6 +1152,139 @@ build_gcc_version() {
   verify_prefix "$prefix"
 }
 
+# The m68k-amigaos cross toolchain a --host build compiles its target
+# libraries with: --bootstrap-prefix, or the one whose gcc is on PATH.  It
+# must be the GCC version being built.  Its lha, built for this machine,
+# unpacks the NDK and vbcc archives.
+resolve_bootstrap_prefix() {
+  local version="$1"
+  local gcc full
+
+  if [[ -z "$BOOTSTRAP_PREFIX" ]]; then
+    gcc="$(command -v m68k-amigaos-gcc || true)"
+    [[ -n "$gcc" ]] ||
+      die "--host needs an m68k-amigaos cross toolchain: pass --bootstrap-prefix or put its bin on PATH"
+    BOOTSTRAP_PREFIX="$(cd "$(dirname "$(readlink -f "$gcc")")/.." && pwd)"
+  fi
+  gcc="${BOOTSTRAP_PREFIX}/bin/m68k-amigaos-gcc"
+  [[ -x "$gcc" ]] || die "no m68k-amigaos-gcc in ${BOOTSTRAP_PREFIX}/bin"
+  [[ "$("$gcc" -dumpmachine)" == m68k-amigaos ]] || die "${gcc} does not target m68k-amigaos"
+  full="$("$gcc" -dumpfullversion)"
+  [[ "$full" == "$version" || "$full" == "$version".* ]] ||
+    die "the bootstrap ${gcc} is GCC ${full}, not ${version}"
+
+  LHA_FOR_BUILD="${BOOTSTRAP_PREFIX}/bin/lha"
+  if [[ ! -x "$LHA_FOR_BUILD" ]]; then
+    LHA_FOR_BUILD="$(command -v lha || true)"
+    [[ -n "$LHA_FOR_BUILD" ]] || die "no lha in ${BOOTSTRAP_PREFIX}/bin or on PATH"
+  fi
+  log "Bootstrapping with ${BOOTSTRAP_PREFIX} (GCC ${full})"
+}
+
+# A toolchain that runs on AmigaOS, built as AmigaPorts' AmigaOS hosted
+# package is: GCC, binutils, the C libraries and the SDKs.  Not vbcc, vlink,
+# zlib, libpng or the helpers that run on the build machine (amitools,
+# gencrc, vasmppc).
+build_hosted_version() {
+  local spec="$1"
+  local version branch prefix src ndk
+
+  version="$(version_from_spec "$spec")"
+  branch="$(branch_from_spec "$spec")"
+  [[ -n "$version" ]] || die "empty version in ${spec}"
+  [[ -n "$branch" ]] || die "empty branch in ${spec}"
+  ndk="$(ndk_for_version "$version")"
+
+  if [[ -n "$PREFIX_OVERRIDE" ]]; then
+    prefix="$PREFIX_OVERRIDE"
+  else
+    prefix="$(prefix_for_version "$version")"
+  fi
+  src="${WORKDIR}/amiga-gcc-${version}-${HOSTED_ON}"
+
+  THREADS="$(threads_for_version "$version")"
+  log "Building GCC ${version} hosted on ${HOSTED_ON} (${RELEASE_TAG:+release ${RELEASE_TAG}, not branch }${branch}) with NDK ${ndk}${THREADS:+, THREADS=${THREADS}}"
+  resolve_bootstrap_prefix "$version"
+  ensure_prefix_writable "$prefix"
+  prepare_source "$version" "$src"
+
+  # The Makefile compiles the tools with CC and CXX for HOST, the target
+  # libraries with HOST_TOOL_PREFIX's cross tools, and what runs during the
+  # build with this machine's compilers.
+  export HOST="$HOSTED_ON"
+  export HOST_TOOL_PREFIX="${BOOTSTRAP_PREFIX}/bin/m68k-amigaos-"
+  export CC="${HOST_TOOL_PREFIX}gcc"
+  export CXX="${HOST_TOOL_PREFIX}g++"
+  export BUILD_CC="$HOST_CC" BUILD_CXX="$HOST_CXX"
+  export CC_FOR_BUILD="$HOST_CC" CXX_FOR_BUILD="$HOST_CXX"
+  export LHA_FOR_BUILD
+
+  log "Building and installing GCC ${version} for ${HOSTED_ON} into ${prefix}"
+  if [[ -n "$RELEASE_TAG" ]]; then
+    make_amiga "$src" v ref="m68k-amigaos-gcc-${RELEASE_TAG}"
+  else
+    make_amiga "$src" branch branch="$branch" mod=gcc
+  fi
+  make_amiga "$src" update NDK="$ndk" PREFIX="$prefix"
+  verify_amiga_lto "$src"
+  # GMP, MPFR and MPC, built in GCC's tree for HOST
+  make_amiga "$src" gcc-prerequisites
+  make_amiga_parallel "$src" all NDK="$ndk" PREFIX="$prefix"
+  # four at a time, as AmigaPorts' own hosted build installs them
+  make_amiga "$src" -j 4 all-sdk NDK="$ndk" PREFIX="$prefix"
+
+  verify_hosted_prefix "$prefix"
+}
+
+# The hosted tools are AmigaOS executables.  With the bootstrap's Vamos they
+# also run: each reports its version, and cc1 and as turn a C function into
+# an AmigaOS object.  cc1 and as run directly, because under Vamos the
+# driver doesn't find its libexec directory and can't start cc1.
+verify_hosted_prefix() (
+  local prefix="$1"
+  local vamos="${BOOTSTRAP_PREFIX}/bin/vamos"
+  local cc1 tool out tmpdir
+  local run=("$vamos" -C 68040 -H disable -m 262144 -s 2048 --)
+
+  log "Verifying ${prefix}"
+  cc1="$(find "${prefix}/libexec/gcc/m68k-amigaos" -name cc1 -type f | head -n 1)"
+  [[ -n "$cc1" ]] || die "missing cc1 in ${prefix}"
+  for tool in gcc g++ as ld; do
+    tool="${prefix}/bin/m68k-amigaos-${tool}"
+    [[ -f "$tool" ]] || die "missing ${tool}"
+    file "$tool" | grep -q 'AmigaOS loadseg' || die "not an AmigaOS executable: ${tool}"
+  done
+  file "$cc1" | grep -q 'AmigaOS loadseg' || die "not an AmigaOS executable: ${cc1}"
+  for tool in m68k-amigaos/lib/libstubs.a m68k-amigaos/lib/libamiga.a \
+      m68k-amigaos/ndk-include/exec/types.h; do
+    [[ -f "${prefix}/${tool}" ]] || die "missing ${tool} in ${prefix}"
+  done
+  compgen -G "${prefix}/lib/gcc/m68k-amigaos/*/libgcc.a" >/dev/null ||
+    die "missing libgcc.a in ${prefix}"
+
+  if [[ ! -x "$vamos" ]]; then
+    log "No Vamos in ${BOOTSTRAP_PREFIX}: not running the hosted tools"
+    return
+  fi
+  for tool in gcc g++ as ld; do
+    out="$("${run[@]}" "${prefix}/bin/m68k-amigaos-${tool}" --version </dev/null 2>/dev/null)" ||
+      die "m68k-amigaos-${tool} --version fails under Vamos"
+    [[ -n "$out" ]] || die "m68k-amigaos-${tool} --version prints nothing under Vamos"
+    printf '  %s\n' "${out%%$'\n'*}"
+  done
+
+  tmpdir=$(mktemp -d)
+  trap 'rm -rf "$tmpdir"' EXIT
+  printf 'int sq(int x) { return x * x; }\n' > "${tmpdir}/sq.c"
+  "${run[@]}" "$cc1" -quiet -O2 "${tmpdir}/sq.c" -o "${tmpdir}/sq.s" </dev/null 2>/dev/null ||
+    die "cc1 fails under Vamos"
+  grep -q '^_sq:' "${tmpdir}/sq.s" || die "cc1 under Vamos did not compile sq()"
+  "${run[@]}" "${prefix}/bin/m68k-amigaos-as" "${tmpdir}/sq.s" -o "${tmpdir}/sq.o" </dev/null 2>/dev/null ||
+    die "as fails under Vamos"
+  file "${tmpdir}/sq.o" | grep -q 'AmigaOS object' || die "as under Vamos did not make an AmigaOS object"
+  printf '  cc1 and as compile under Vamos\n'
+)
+
 # make vlink also installs vbcc's target files and its configs, which vc finds
 # next to itself in bin.
 build_vlink_and_vbcc() {
@@ -1260,6 +1431,8 @@ main() {
     for spec in "${VERSION_SPECS[@]}"; do
       build_ppc_version "$spec"
     done
+  elif [[ -n "$HOSTED_ON" ]]; then
+    build_hosted_version "${VERSION_SPECS[0]}"
   else
     prepare_gencrc
     for spec in "${VERSION_SPECS[@]}"; do
