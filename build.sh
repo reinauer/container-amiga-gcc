@@ -1224,7 +1224,12 @@ build_hosted_version() {
   export CC_FOR_BUILD="$HOST_CC" CXX_FOR_BUILD="$HOST_CXX"
   export LHA_FOR_BUILD
 
-  local cpu=(HOST_CPU_FLAGS="$HOSTED_CPU_FLAGS")
+  # libnix keeps the soft-float arithmetic (__divdf3 and the rest, which use
+  # the AmigaOS IEEE libraries and through them an FPU if there is one) in
+  # libm, which upstream's hard-float links never needed.  The driver's lib
+  # spec repeats a -lm anywhere on the command line after the objects.
+  local cpu=(HOST_CPU_FLAGS="$HOSTED_CPU_FLAGS"
+    HOST_LINK_FLAGS='$(HOST_CPU_FLAGS) $(HOST_CRT_FLAGS) -lm')
 
   log "Building and installing GCC ${version} for ${HOSTED_ON} (${HOSTED_CPU_FLAGS}) into ${prefix}"
   if [[ -n "$RELEASE_TAG" ]]; then
