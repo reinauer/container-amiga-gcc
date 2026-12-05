@@ -112,6 +112,13 @@ opt/amiga-16.2 -> amiga-16.2-20260825
 `ppc-amigaos` archives are named `amiga-ppc-gcc-…` and install
 `opt/amiga-ppc-16.2-…` and `opt/amiga-ppc-16.2`.
 
+`amiga-gcc-16.2-YYYYMMDD-amigaos-m68k.lha` is GCC 16.2 that runs on AmigaOS
+itself, on a 68040 or 68060 with FPU, with binutils, the C libraries and the
+NDK. It holds one directory, such as `amiga-16.2-20261201`, to unpack
+anywhere on the Amiga. It is built with the Linux m68k-amigaos toolchain of
+the same run (`build.sh --host m68k-amigaos`, see below), and from the same
+release tag, if there is one.
+
 `install_release.sh` installs the latest release for the host it runs on:
 it downloads the Linux or macOS archives, unpacks their dated
 installations into `/opt`, points the `/opt/amiga-16.2` and other symlinks
@@ -161,6 +168,16 @@ flag on those directories; it does not disable Gatekeeper.
 
 `--release-tag` builds a release of AmigaPorts/m68k-amigaos-gcc, v16.2-rc18
 or later, with every module at that release's tag instead of its branch.
+
+`--host m68k-amigaos` builds, on Linux, a toolchain that runs on AmigaOS
+instead, as AmigaPorts' own AmigaOS package is built. Its target libraries
+are compiled by an installed m68k-amigaos cross toolchain of the same GCC
+version, `--bootstrap-prefix` or the one on `PATH`. When that toolchain has
+Vamos, the build runs the new tools under it to check them:
+
+```sh
+./build.sh --version 16.2 --host m68k-amigaos --bootstrap-prefix /opt/amiga-16.2
+```
 
 On Ubuntu the script installs missing packages with `apt-get` (`--skip-apt`
 to opt out). On macOS it installs its dependencies with Homebrew
