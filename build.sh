@@ -53,6 +53,10 @@ SDK_ARCHIVE=""
 # Canadian cross that compiles its target libraries with BOOTSTRAP_PREFIX's
 # m68k-amigaos cross compiler of the same GCC version.
 HOSTED_ON=""
+# The hosted tools are compiled for every 68020 and later, with or without an
+# FPU: AmigaPorts' -mcpu=68040 -mhard-float would leave out 68020 and 68030
+# machines and FPU-less 68LC040s, and GCC uses hardly any floating point.
+HOSTED_CPU_FLAGS="-m68020-60 -msoft-float"
 BOOTSTRAP_PREFIX=""
 
 APT_PACKAGES=(
@@ -166,9 +170,10 @@ Options:
                              module at its m68k-amigaos-gcc-TAG tag instead of
                              its branch; needs exactly one --version
   --host m68k-amigaos        m68k-amigaos, on Linux: build a toolchain that runs
-                             on AmigaOS (68040 with FPU) instead of on this
-                             machine, compiling its target libraries with
-                             the cross compiler of --bootstrap-prefix; one
+                             on AmigaOS (68020 or later, FPU optional)
+                             instead of on this machine, compiling its target
+                             libraries with the cross compiler of
+                             --bootstrap-prefix; one
                              --version at a time.  Default prefix template:
                              amiga-native-v{version}-{date}
   --bootstrap-prefix DIR     With --host: the m68k-amigaos cross toolchain of
@@ -1219,7 +1224,9 @@ build_hosted_version() {
   export CC_FOR_BUILD="$HOST_CC" CXX_FOR_BUILD="$HOST_CXX"
   export LHA_FOR_BUILD
 
-  log "Building and installing GCC ${version} for ${HOSTED_ON} into ${prefix}"
+  local cpu=(HOST_CPU_FLAGS="$HOSTED_CPU_FLAGS")
+
+  log "Building and installing GCC ${version} for ${HOSTED_ON} (${HOSTED_CPU_FLAGS}) into ${prefix}"
   if [[ -n "$RELEASE_TAG" ]]; then
     make_amiga "$src" v ref="m68k-amigaos-gcc-${RELEASE_TAG}"
   else
@@ -1228,10 +1235,17 @@ build_hosted_version() {
   make_amiga "$src" update NDK="$ndk" PREFIX="$prefix"
   verify_amiga_lto "$src"
   # GMP, MPFR and MPC, built in GCC's tree for HOST
-  make_amiga "$src" gcc-prerequisites
-  make_amiga_parallel "$src" all NDK="$ndk" PREFIX="$prefix"
+  make_amiga "$src" gcc-prerequisites "${cpu[@]}"
+  make_amiga_parallel "$src" all NDK="$ndk" PREFIX="$prefix" "${cpu[@]}"
   # four at a time, as AmigaPorts' own hosted build installs them
-  make_amiga "$src" -j 4 all-sdk NDK="$ndk" PREFIX="$prefix"
+  make_amiga "$src" -j 4 all-sdk NDK="$ndk" PREFIX="$prefix" "${cpu[@]}"
+
+  # The CPU flags replaced AmigaPorts' 68040 ones all the way to GCC's
+  # configure.
+  grep -q -e "^CFLAGS = .*${HOSTED_CPU_FLAGS}" "$src"/build-*/gcc/Makefile ||
+    die "GCC for ${HOSTED_ON} was not compiled with ${HOSTED_CPU_FLAGS}"
+  ! grep -q -e '^CFLAGS = .*-mhard-float' "$src"/build-*/gcc/Makefile ||
+    die "GCC for ${HOSTED_ON} was compiled with -mhard-float"
 
   verify_hosted_prefix "$prefix"
 }
@@ -1244,7 +1258,7 @@ verify_hosted_prefix() (
   local prefix="$1"
   local vamos="${BOOTSTRAP_PREFIX}/bin/vamos"
   local cc1 tool out tmpdir
-  local run=("$vamos" -C 68040 -H disable -m 262144 -s 2048 --)
+  local run=("$vamos" -C 68020 -H disable -m 262144 -s 2048 --)
 
   log "Verifying ${prefix}"
   cc1="$(find "${prefix}/libexec/gcc/m68k-amigaos" -name cc1 -type f | head -n 1)"

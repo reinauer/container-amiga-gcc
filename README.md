@@ -113,7 +113,7 @@ opt/amiga-16.2 -> amiga-16.2-20260825
 `opt/amiga-ppc-16.2-…` and `opt/amiga-ppc-16.2`.
 
 `amiga-gcc-16.2-YYYYMMDD-amigaos-m68k.lha` is GCC 16.2 that runs on AmigaOS
-itself, on a 68040 or 68060 with FPU, with binutils, the C libraries and the
+itself, on a 68020 or later with or without an FPU, with binutils, the C libraries and the
 NDK. It holds one directory, such as `amiga-16.2-20261201`, to unpack
 anywhere on the Amiga. It is built with the Linux m68k-amigaos toolchain of
 the same run (`build.sh --host m68k-amigaos`, see below), and from the same
@@ -170,10 +170,11 @@ flag on those directories; it does not disable Gatekeeper.
 or later, with every module at that release's tag instead of its branch.
 
 `--host m68k-amigaos` builds, on Linux, a toolchain that runs on AmigaOS
-instead, as AmigaPorts' own AmigaOS package is built. Its target libraries
-are compiled by an installed m68k-amigaos cross toolchain of the same GCC
-version, `--bootstrap-prefix` or the one on `PATH`. When that toolchain has
-Vamos, the build runs the new tools under it to check them:
+instead, as AmigaPorts' own AmigaOS package is built, but for any 68020 or
+later (`-m68020-60 -msoft-float`) instead of a 68040 with FPU. Its target
+libraries are compiled by an installed m68k-amigaos cross toolchain of the
+same GCC version, `--bootstrap-prefix` or the one on `PATH`. When that
+toolchain has Vamos, the build runs the new tools under it to check them:
 
 ```sh
 ./build.sh --version 16.2 --host m68k-amigaos --bootstrap-prefix /opt/amiga-16.2

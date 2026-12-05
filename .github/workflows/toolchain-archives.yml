@@ -84,130 +84,51 @@ jobs:
           fi
           gh workflow run publish.yml --ref "$GITHUB_REF_NAME" "${args[@]}"
 
+  # The Linux m68k-amigaos toolchain is a job of its own because the native
+  # job needs its archive: needs: waits for a matrix job's every leg, and
+  # skips the native job if any of them fails.
+  build-linux-m68k:
+    needs: metadata
+    name: linux-x86_64 m68k-amigaos GCC 16.2
+    uses: ./.github/workflows/build-toolchain.yml
+    with:
+      runner: ubuntu-24.04
+      archive_os: linux-x86_64
+      target: m68k-amigaos
+      version: "16.2"
+      name: amiga
+      build_date: ${{ needs.metadata.outputs.build_date }}
+      release_tag: ${{ needs.metadata.outputs.release_tag }}
+
   build:
     needs: metadata
-    name: ${{ matrix.archive_os }} ${{ matrix.toolchain.target }} GCC ${{ matrix.toolchain.version }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 360
-
+    name: ${{ matrix.archive_os }} ${{ matrix.target }} GCC ${{ matrix.version }}
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - linux
-          - macos
         # name is the prefix and archive base name.
-        toolchain:
-          - { target: m68k-amigaos, version: "16.2", name: amiga }
-          - { target: ppc-amigaos, version: "16.2", name: amiga-ppc }
         include:
-          - os: linux
-            runner: ubuntu-24.04
-            archive_os: linux-x86_64
-          - os: macos
-            runner: macos-15
-            archive_os: macos-arm64
+          - { runner: ubuntu-24.04, archive_os: linux-x86_64, target: ppc-amigaos, version: "16.2", name: amiga-ppc }
+          - { runner: macos-15, archive_os: macos-arm64, target: m68k-amigaos, version: "16.2", name: amiga }
+          - { runner: macos-15, archive_os: macos-arm64, target: ppc-amigaos, version: "16.2", name: amiga-ppc }
+    uses: ./.github/workflows/build-toolchain.yml
+    with:
+      runner: ${{ matrix.runner }}
+      archive_os: ${{ matrix.archive_os }}
+      target: ${{ matrix.target }}
+      version: ${{ matrix.version }}
+      name: ${{ matrix.name }}
+      build_date: ${{ needs.metadata.outputs.build_date }}
+      release_tag: ${{ needs.metadata.outputs.release_tag }}
 
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-
-      - name: Build toolchain
-        id: build
-        env:
-          BUILD_DATE: ${{ needs.metadata.outputs.build_date }}
-          GCC_VERSION: ${{ matrix.toolchain.version }}
-          NAME: ${{ matrix.toolchain.name }}
-          RELEASE_TAG: ${{ needs.metadata.outputs.release_tag }}
-          TARGET: ${{ matrix.toolchain.target }}
-        run: |
-          # A release tag pins GCC 16.2: every m68k-amigaos module is checked
-          # out at its m68k-amigaos-gcc-TAG tag, and ppc-amigaos takes gcc
-          # and binutils from the same tags.  Other versions use the branches.
-          version_args=(--version "$GCC_VERSION")
-          if [[ -n "$RELEASE_TAG" && "$GCC_VERSION" == "16.2" ]]; then
-            if [[ "$TARGET" == "m68k-amigaos" ]]; then
-              version_args+=(--release-tag "$RELEASE_TAG")
-            else
-              ref="m68k-amigaos-gcc-$RELEASE_TAG"
-              version_args=(--version "$GCC_VERSION:$ref" --binutils-ref "$ref")
-            fi
-          fi
-          ./build.sh \
-            --target "$TARGET" \
-            "${version_args[@]}" \
-            --date "$BUILD_DATE" \
-            --prefix-template "$NAME-{version}-{date}" \
-            --workdir "$RUNNER_TEMP/$NAME-gcc-$GCC_VERSION"
-
-      - name: Collect build failure diagnostics
-        if: failure() && steps.build.outcome == 'failure'
-        env:
-          GCC_VERSION: ${{ matrix.toolchain.version }}
-          NAME: ${{ matrix.toolchain.name }}
-        run: |
-          .github/scripts/collect-build-diagnostics.sh \
-            "$RUNNER_TEMP/$NAME-gcc-$GCC_VERSION" "$RUNNER_TEMP/build-diagnostics"
-
-      - name: Upload build failure diagnostics
-        if: failure() && steps.build.outcome == 'failure'
-        uses: actions/upload-artifact@v7
-        with:
-          name: build-diagnostics-${{ matrix.archive_os }}-${{ matrix.toolchain.name }}-gcc-${{ matrix.toolchain.version }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/build-diagnostics/
-          include-hidden-files: true
-          if-no-files-found: error
-
-      - name: Create toolchain archive
-        id: archive
-        env:
-          ARCHIVE_OS: ${{ matrix.archive_os }}
-          BUILD_DATE: ${{ needs.metadata.outputs.build_date }}
-          GCC_VERSION: ${{ matrix.toolchain.version }}
-          NAME: ${{ matrix.toolchain.name }}
-          TARGET: ${{ matrix.toolchain.target }}
-        run: |
-          prefix_name="$NAME-$GCC_VERSION-$BUILD_DATE"
-          link_name="$NAME-$GCC_VERSION"
-          archive="$RUNNER_TEMP/$NAME-gcc-$GCC_VERSION-$BUILD_DATE-$ARCHIVE_OS.tar.xz"
-
-          # GCC build trees can consume most of a hosted runner's disk. They
-          # are not part of the installed toolchain, so reclaim that space
-          # before creating and verifying a second, extracted archive copy.
-          rm -rf -- "$RUNNER_TEMP/$NAME-gcc-$GCC_VERSION"
-
-          sudo ln -sfn "$prefix_name" "/opt/$link_name"
-          sudo chown -R 0:0 "/opt/$prefix_name"
-          sudo chown -h 0:0 "/opt/$link_name"
-
-          COPYFILE_DISABLE=1 tar -C / -cJf "$archive" \
-            "opt/$prefix_name" \
-            "opt/$link_name"
-
-          verify_dir="$RUNNER_TEMP/archive-check-$NAME-$GCC_VERSION"
-          mkdir -p "$verify_dir"
-          tar -C "$verify_dir" -xJf "$archive"
-          test -x "$verify_dir/opt/$prefix_name/bin/$TARGET-gcc"
-          test -L "$verify_dir/opt/$link_name"
-          test "$(readlink "$verify_dir/opt/$link_name")" = "$prefix_name"
-
-          echo "path=$archive" >> "$GITHUB_OUTPUT"
-
-      - name: Upload toolchain archive
-        uses: actions/upload-artifact@v7
-        with:
-          path: ${{ steps.archive.outputs.path }}
-          archive: false
-          if-no-files-found: error
-
-  # GCC 16.2 that runs on AmigaOS itself (68040 with FPU), as an .lha. It is
+  # GCC 16.2 that runs on AmigaOS itself (68020 or later), as an .lha. It is
   # a Canadian cross whose target libraries the Linux m68k-amigaos cross
   # toolchain of this run compiles, and from a release tag it is built from
   # that release too.
   native:
     needs:
       - metadata
-      - build
+      - build-linux-m68k
     name: amigaos-m68k m68k-amigaos GCC 16.2
     runs-on: ubuntu-24.04
     timeout-minutes: 360
@@ -300,6 +221,7 @@ jobs:
   release:
     needs:
       - metadata
+      - build-linux-m68k
       - build
       - native
     # Pushes to main only keep the archives as run artifacts; releases are
@@ -338,7 +260,7 @@ jobs:
             -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" --jq .body)"
           native=(dist/*-amigaos-m68k.lha)
           if [[ ${#native[@]} -gt 0 ]]; then
-            notes="\`${native[0]#dist/}\` is GCC 16.2 that runs on AmigaOS itself, on a 68040 or 68060 with FPU.
+            notes="\`${native[0]#dist/}\` is GCC 16.2 that runs on AmigaOS itself, on a 68020 or later, with or without an FPU.
 
           ${notes}"
           fi
