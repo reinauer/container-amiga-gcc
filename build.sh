@@ -1235,7 +1235,7 @@ build_hosted_version() {
   make_amiga "$src" update NDK="$ndk" PREFIX="$prefix"
   verify_amiga_lto "$src"
   # GMP, MPFR and MPC, built in GCC's tree for HOST
-  make_amiga "$src" gcc-prerequisites "${cpu[@]}"
+  make_amiga "$src" gcc-prerequisites NDK="$ndk" PREFIX="$prefix" "${cpu[@]}"
   make_amiga_parallel "$src" all NDK="$ndk" PREFIX="$prefix" "${cpu[@]}"
   # four at a time, as AmigaPorts' own hosted build installs them
   make_amiga "$src" -j 4 all-sdk NDK="$ndk" PREFIX="$prefix" "${cpu[@]}"
