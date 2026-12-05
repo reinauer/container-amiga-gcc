@@ -1,0 +1,199 @@
+From 82007963428deff54a20068febf0f4482d1ecd13 Mon Sep 17 00:00:00 2001
+From: Stefan Reinauer <stefan.reinauer@coreboot.org>
+Date: Sat, 5 Dec 2026 10:35:20 -0800
+Subject: [PATCH 1/3] libiberty: pex-amigaos: give AmigaDOS a program name
+ without . and ..
+
+The driver finds cc1 through prefixes such as "GCC:bin/../libexec/gcc/",
+and as through "lib/gcc/m68k-amigaos/16/../../../../m68k-amigaos/bin/".
+libnix's access () rewrites the ".." the AmigaDOS way, so the driver
+finds the program, but SystemTagList () hands the name to dos.library as
+it is, and AmigaDOS has no ".." directory:
+
+  lib/gcc/m68k-amigaos/16/../../../../m68k-amigaos/bin/as: Unknown command
+
+Rewrite the program name as libnix does for its own calls: drop "."
+components and turn ".." into the empty component that is the AmigaDOS
+parent step, "a/../b" into "a//b".  The arguments are left alone; the
+child's libnix converts its own paths.
+---
+ libiberty/pex-amigaos.c | 44 +++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 42 insertions(+), 2 deletions(-)
+
+diff --git a/libiberty/pex-amigaos.c b/libiberty/pex-amigaos.c
+index 248167d4e20..386e3ace7c3 100644
+--- a/libiberty/pex-amigaos.c
++++ b/libiberty/pex-amigaos.c
+@@ -161,6 +161,43 @@ append_arg (char *p, const char *arg)
+   return p;
+ }
+ 
++/* Return a copy of NAME for AmigaDOS.  The driver builds program names
++   such as "GCC:bin/../libexec/gcc/m68k-amigaos/16/cc1", which libnix's
++   file functions accept, but the shell hands NAME to dos.library as it
++   is, and AmigaDOS has neither "." nor "..": its parent step is an empty
++   component.  So drop "." components and turn ".." into that empty
++   component, "a/../b" into "a//b", as libnix does for its own calls.
++   The result is never longer than NAME.  */
++
++static char *
++amigaos_dos_name (const char *name)
++{
++  char *result = XNEWVEC (char, strlen (name) + 1);
++  const char *in = name;
++  char *out = result;
++  int start = 1;
++
++  while (*in != '\0')
++    {
++      if (start && in[0] == '.' && (in[1] == '/' || in[1] == '\0'))
++	{
++	  in += in[1] == '/' ? 2 : 1;
++	  continue;
++	}
++      if (start && in[0] == '.' && in[1] == '.'
++	  && (in[2] == '/' || in[2] == '\0'))
++	{
++	  *out++ = '/';
++	  in += in[2] == '/' ? 3 : 2;
++	  continue;
++	}
++      start = (*in == '/' || *in == ':');
++      *out++ = *in++;
++    }
++  *out = '\0';
++  return result;
++}
++
+ /* Execute a child.  */
+ 
+ static pid_t
+@@ -174,7 +211,7 @@ pex_amigaos_exec_child (struct pex_obj *obj, int flags,
+   struct TagItem tags[5];
+   int ntags = 0;
+   size_t len;
+-  char *cmd, *p;
++  char *cmd, *p, *dos_name;
+   int i, status;
+   int *statuses;
+ 
+@@ -184,7 +221,10 @@ pex_amigaos_exec_child (struct pex_obj *obj, int flags,
+     len += 2 * strlen (argv[i]) + 3;
+   cmd = XNEWVEC (char, len + 1);
+ 
+-  p = append_arg (cmd, executable);
++  /* The arguments go to the child, whose libnix converts its own paths.  */
++  dos_name = amigaos_dos_name (executable);
++  p = append_arg (cmd, dos_name);
++  free (dos_name);
+   for (i = 1; argv[i] != NULL; i++)
+     {
+       *p++ = ' ';
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 1f2bbc59d02b8ce40a278a4417e01aaf80541f0f Mon Sep 17 00:00:00 2001
+From: Stefan Reinauer <stefan.reinauer@coreboot.org>
+Date: Sat, 5 Dec 2026 10:35:20 -0800
+Subject: [PATCH 2/3] prefix.cc: keep the AmigaDOS volume when stripping
+ dir/../
+
+update_path removes "dir/../" when access () refuses dir, walking back to
+the separator before dir.  An AmigaDOS volume or assign ends with a
+colon, not a separator, so for "GCC:bin/../libexec/gcc/" the walk went
+past "GCC:" and left the relative "libexec/gcc/": run from any other
+directory, the driver found no cc1.
+
+  1> GCC:bin/m68k-amigaos-gcc -c RAM:sq.c -o RAM:sq.o
+  cc1: Unknown command
+
+libnix's access () checks X_OK with an exclusive lock, which the
+driver's own directory, locked as its PROGDIR:, always refuses, so this
+is the usual case.  Stop the walk after a colon: "GCC:bin/../libexec/"
+becomes "GCC:libexec/".
+---
+ gcc/prefix.cc | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/gcc/prefix.cc b/gcc/prefix.cc
+index f2f26418bb1..ef2b70024cd 100644
+--- a/gcc/prefix.cc
++++ b/gcc/prefix.cc
+@@ -302,7 +302,14 @@ update_path (const char *path, const char *key)
+ 		  --dest;
+ 		  while (dest != result && IS_DIR_SEPARATOR (*dest))
+ 		    --dest;
+-		  while (dest != result && !IS_DIR_SEPARATOR (dest[-1]))
++		  while (dest != result && !IS_DIR_SEPARATOR (dest[-1])
++#ifdef __amiga__
++			 /* An AmigaDOS volume or assign name such as GCC:
++			    is not a directory to strip: "GCC:bin/../lib"
++			    is "GCC:lib", not "lib".  */
++			 && dest[-1] != ':'
++#endif
++			 )
+ 		    --dest;
+ 		}
+ 	      while (dest != result && *dest == '.');
+-- 
+2.54.0 (Apple Git-157)
+
+
+From b5f2b62d2c6a52c5f4f5df8fed802ec5ae53514b Mon Sep 17 00:00:00 2001
+From: Stefan Reinauer <stefan.reinauer@coreboot.org>
+Date: Sat, 5 Dec 2026 10:35:20 -0800
+Subject: [PATCH 3/3] libiberty: make-temp-file: use T: on AmigaOS
+
+choose_tmpdir tries TMPDIR, TMP and TEMP, then /var/tmp and /tmp, which
+don't exist on AmigaDOS, and then the current directory.  Run from a
+read-only directory, gcc stopped:
+
+  Cannot create temporary file in ./: Read-only file system
+
+Use T:, where AmigaDOS keeps temporary files, after the variables, as
+the AmigaOS 4 port does.  T: does not go through try_dir: libnix's
+access () checks W_OK with an exclusive lock, which the assign's own lock
+on the directory always refuses.  Nor does it get a "/" appended: "T:/"
+is the parent of T:.
+---
+ libiberty/make-temp-file.c | 16 +++++++++++++++-
+ 1 file changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/libiberty/make-temp-file.c b/libiberty/make-temp-file.c
+index cc4101941b1..afa94654b9c 100644
+--- a/libiberty/make-temp-file.c
++++ b/libiberty/make-temp-file.c
+@@ -135,6 +135,15 @@ choose_tmpdir (void)
+       base = try_dir (getenv ("TMPDIR"), base);
+       base = try_dir (getenv ("TMP"), base);
+       base = try_dir (getenv ("TEMP"), base);
++#ifdef __amiga__
++      /* AmigaDOS keeps temporary files in T:.  The Unix directories
++	 below don't exist there, and the current directory, the last
++	 resort, may be read-only.  T: does not go through try_dir: libnix's
++	 access () checks W_OK and X_OK with an exclusive lock, which the
++	 assign's own lock on the directory always refuses.  */
++      if (base == 0)
++	base = "T:";
++#endif
+ #endif
+       
+ #ifdef P_tmpdir
+@@ -158,7 +167,12 @@ choose_tmpdir (void)
+       len = strlen (base);
+       tmpdir = XNEWVEC (char, len + 2);
+       strcpy (tmpdir, base);
+-      if (!IS_DIR_SEPARATOR (tmpdir[len - 1]))
++      if (!IS_DIR_SEPARATOR (tmpdir[len - 1])
++#ifdef __amiga__
++	  /* "T:" names a directory as it is; "T:/" is its parent.  */
++	  && tmpdir[len - 1] != ':'
++#endif
++	  )
+ 	{
+ 	  tmpdir[len] = DIR_SEPARATOR;
+ 	  tmpdir[len + 1] = '\0';
+-- 
+2.54.0 (Apple Git-157)
+

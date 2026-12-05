@@ -1238,6 +1238,8 @@ build_hosted_version() {
     make_amiga "$src" branch branch="$branch" mod=gcc
   fi
   make_amiga "$src" update NDK="$ndk" PREFIX="$prefix"
+  # TEST ONLY: AmigaDOS path fixes for AmigaPorts/gcc
+  git -C "${src}/projects/gcc" apply --verbose "${SCRIPT_DIR}/test-gcc-dos-paths.patch"
   verify_amiga_lto "$src"
   # GMP, MPFR and MPC, built in GCC's tree for HOST
   make_amiga "$src" gcc-prerequisites NDK="$ndk" PREFIX="$prefix" "${cpu[@]}"
