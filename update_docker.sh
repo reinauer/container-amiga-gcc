@@ -27,6 +27,10 @@ Options:
   -r, --repository REPO      Publish to REPO instead of
                               $DOCKERHUB_REPOSITORY
   -h, --help                 Show this help message
+
+Docker Hub only gets linux/amd64 images. On any other build host,
+publishing to Docker Hub is refused: use --no-push, or --repository
+with a registry elsewhere.
 EOF
 }
 
@@ -112,6 +116,35 @@ done
 if [ -z "$IMAGE_REPOSITORY" ]; then
     echo "Image repository must not be empty." >&2
     exit 1
+fi
+
+# Whether image reference $1 is on Docker Hub: docker.io, or a name whose
+# first part is no registry host (such as stefanreinauer/amiga-gcc).
+is_docker_hub() {
+    local first="${1%%/*}"
+    case "$1" in
+        */*) ;;
+        *) return 0 ;;
+    esac
+    case "$first" in
+        docker.io|index.docker.io|registry-1.docker.io) return 0 ;;
+        *.*|*:*|localhost) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+# Docker Hub only ever gets linux/amd64 images. The images are built for
+# one architecture, the build host's, so a push from an arm64 machine such
+# as an Apple Silicon Mac would replace the amd64 images most users pull.
+# Refuse before a build of hours rather than at the push.
+if [ "$NO_PUSH" != true ] && is_docker_hub "$IMAGE_REPOSITORY"; then
+    server_arch="$("$DOCKER_CLI" version --format '{{.Server.Arch}}' 2>/dev/null)" || server_arch=""
+    if [ -n "$server_arch" ] && [ "$server_arch" != amd64 ]; then
+        echo "Refusing to build $server_arch images for Docker Hub ($IMAGE_REPOSITORY):" >&2
+        echo "it only gets linux/amd64 images. Build with --no-push or for GHCR" >&2
+        echo "with --repository, or publish from CI and run copy_to_dockerhub.sh." >&2
+        exit 1
+    fi
 fi
 
 # A release tag is vVERSION or vVERSION-rcN; an empty one must not fall
@@ -239,12 +272,24 @@ ask_and_run() {
     echo
 }
 
-# Push an image unless --no-push was given.
+# Push an image unless --no-push was given. An image for Docker Hub must be
+# linux/amd64, whatever the build host said above.
 push_image() {
+    local platform
     if [ "$NO_PUSH" = true ]; then
         echo "Not pushing $1 (--no-push)."
         echo
         return
+    fi
+    if is_docker_hub "$1"; then
+        platform="$("$DOCKER_CLI" image inspect --format '{{.Os}}/{{.Architecture}}' "$1")" || {
+            echo "Cannot inspect $1; not pushing it." >&2
+            exit 1
+        }
+        if [ "$platform" != linux/amd64 ]; then
+            echo "Refusing to push $1: it is $platform, and Docker Hub only gets linux/amd64 images." >&2
+            exit 1
+        fi
     fi
     ask_and_run "$DOCKER_CLI" push "$1"
 }

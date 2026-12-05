@@ -262,6 +262,14 @@ Without `--no-push`, `update_docker.sh` builds the images locally (all
 versions, or those that `--gcc-version` selects) and pushes
 them to Docker Hub directly, asking before each step.
 
+Docker Hub only ever gets `linux/amd64` images. The images are built for one
+architecture, the build host's, so an arm64 build pushed from an Apple
+Silicon Mac would replace the amd64 images most users pull. Both scripts
+refuse that: `update_docker.sh` won't build for Docker Hub on a host that
+isn't amd64 and checks every image before pushing it, and
+`copy_to_dockerhub.sh` copies nothing if any image it would copy has another
+platform.
+
 Both scripts read the registry accounts from `registry.conf`. To publish from
 a fork, change the user and repository names there:
 

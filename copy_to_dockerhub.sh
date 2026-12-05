@@ -144,10 +144,43 @@ copied_digests() {
     jq -r '.manifests[]?.digest' <<<"$raw"
 }
 
+# Whether image reference $1 is on Docker Hub: docker.io, or a name whose
+# first part is no registry host (such as stefanreinauer/amiga-gcc).
+is_docker_hub() {
+    local first="${1%%/*}"
+    case "$1" in
+        */*) ;;
+        *) return 0 ;;
+    esac
+    case "$first" in
+        docker.io|index.docker.io|registry-1.docker.io) return 0 ;;
+        *.*|*:*|localhost) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+# The platforms of REF, such as linux/amd64, one per line, without the
+# attestation manifests that a build adds to an index.
+platforms_of() {
+    local raw
+    raw="$(docker buildx imagetools inspect --raw "$1" 2>/dev/null)" || return 1
+    if jq -e '.manifests' <<<"$raw" >/dev/null; then
+        jq -r '.manifests[]
+            | select(.annotations["vnd.docker.reference.type"] != "attestation-manifest")
+            | "\(.platform.os)/\(.platform.architecture)"' <<<"$raw"
+    else
+        docker buildx imagetools inspect "$1" --format '{{json .Image}}' |
+            jq -r '"\(.os)/\(.architecture)"'
+    fi
+}
+
 # --- List what would be copied ---
+# Docker Hub only ever gets linux/amd64 images, so that an arm64 build
+# can't replace the amd64 images most users pull.
 echo "Latest build on $SOURCE_REPOSITORY: $latest_date"
 pending_dests=()
 pending_digests=()
+refused=0
 for i in "${!copy_sources[@]}"; do
     tag="${copy_sources[$i]}"
     dest="${copy_dests[$i]}"
@@ -163,10 +196,26 @@ for i in "${!copy_sources[@]}"; do
         echo "  = $label (up to date)"
         continue
     fi
+    if is_docker_hub "$dest"; then
+        platforms="$(platforms_of "$SOURCE_REPOSITORY@$source_digest")" || {
+            echo "Cannot inspect the platforms of $SOURCE_REPOSITORY:$tag" >&2
+            exit 1
+        }
+        if [ "$platforms" != linux/amd64 ]; then
+            echo "  ! $label: $(paste -sd, - <<<"$platforms"), not linux/amd64 alone; refusing to copy it to Docker Hub" >&2
+            refused=$((refused + 1))
+            continue
+        fi
+    fi
     echo "  + $label ($source_digest)"
     pending_dests+=("$dest")
     pending_digests+=("$source_digest")
 done
+
+if [ "$refused" -gt 0 ]; then
+    echo "Refused $refused tag(s) that are not linux/amd64 alone; copied nothing." >&2
+    exit 1
+fi
 
 if [ "${#pending_dests[@]}" -eq 0 ]; then
     echo "Docker Hub is up to date."
