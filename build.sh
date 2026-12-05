@@ -1294,13 +1294,16 @@ verify_hosted_prefix() (
 
   tmpdir=$(mktemp -d)
   trap 'rm -rf "$tmpdir"' EXIT
-  printf 'int sq(int x) { return x * x; }\n' > "${tmpdir}/sq.c"
-  "${run[@]}" "$cc1" -quiet -O2 "${tmpdir}/sq.c" -o "${tmpdir}/sq.s" </dev/null 2>/dev/null ||
+  # Relative names: libnix passes /tmp/... to AmigaDOS, where a leading /
+  # is the parent directory.
+  cd "$tmpdir"
+  printf 'int sq(int x) { return x * x; }\n' > sq.c
+  "${run[@]}" "$cc1" -quiet -O2 sq.c -o sq.s </dev/null ||
     die "cc1 fails under Vamos"
-  grep -q '^_sq:' "${tmpdir}/sq.s" || die "cc1 under Vamos did not compile sq()"
-  "${run[@]}" "${prefix}/bin/m68k-amigaos-as" "${tmpdir}/sq.s" -o "${tmpdir}/sq.o" </dev/null 2>/dev/null ||
+  grep -q '^_sq:' sq.s || die "cc1 under Vamos did not compile sq()"
+  "${run[@]}" "${prefix}/bin/m68k-amigaos-as" sq.s -o sq.o </dev/null ||
     die "as fails under Vamos"
-  file "${tmpdir}/sq.o" | grep -q 'AmigaOS object' || die "as under Vamos did not make an AmigaOS object"
+  file sq.o | grep -q 'AmigaOS object' || die "as under Vamos did not make an AmigaOS object"
   printf '  cc1 and as compile under Vamos\n'
 )
 
