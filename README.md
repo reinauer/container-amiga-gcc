@@ -43,7 +43,7 @@ Each `m68k-amigaos` installation is a self-contained prefix with:
 Each `ppc-amigaos` installation has:
 
 - GCC (C and C++) and binutils for `ppc-amigaos`
-- the AmigaOS 4 SDK (54.16 by default), downloaded from Hyperion, with its
+- the AmigaOS 4 SDK (54.25 by default), downloaded from Hyperion, with its
   newlib runtime
 - clib2 from AmigaPorts and clib4 (from AmigaPorts' fork), built with the
   new compiler, also for SPE (the A1222)

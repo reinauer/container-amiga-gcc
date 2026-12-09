@@ -47,7 +47,7 @@ HOST_CXX="${CXX:-}"
 GENCRC_BIN=""
 VERSION_SPECS=()
 BINUTILS_REF=""
-SDK_VERSION="54.16"
+SDK_VERSION="54.25"
 SDK_ARCHIVE=""
 
 APT_PACKAGES=(
@@ -142,7 +142,7 @@ Options:
   --binutils-ref REF         ppc-amigaos: AmigaPorts/binutils-gdb ref
                              (default: amiga-2.46 for 16.2)
   --sdk-version VERSION      ppc-amigaos: AmigaOS SDK, 54.16 or 54.25
-                             (default: 54.16)
+                             (default: 54.25)
   --sdk-archive PATH         ppc-amigaos: use a local SDK_VERSION.lha instead
                              of downloading it from Hyperion
   --prefix-root DIR          Install under DIR/TEMPLATE (default: /opt)
