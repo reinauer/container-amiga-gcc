@@ -21,6 +21,11 @@ AMITOOLS_REPO_URL="https://github.com/reinauer/amitools.git"
 AMITOOLS_REF="Drop_AccessStruct"
 AMITOOLS_DIST="amitools-amifuse"
 NDK_VERSION="3.2"
+# aminet.net goes down now and then. m68k-amigaos-gcc's scripts/sdk-download
+# tries the mirrors in AMINET_MIRROR (base URLs, space separated) before it,
+# as AmigaPorts' own CI does. Set AMINET_MIRROR to use other mirrors, or to
+# an empty string for aminet.net alone.
+export AMINET_MIRROR="${AMINET_MIRROR-http://us4.aminet.net/aminet http://de4.aminet.net}"
 PREFIX_ROOT="/opt"
 DATE_STAMP="${BUILD_DATE:-$(date +%Y%m%d)}"
 PREFIX_TEMPLATE=""
