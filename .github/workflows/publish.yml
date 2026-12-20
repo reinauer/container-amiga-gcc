@@ -18,6 +18,8 @@ on:
     paths-ignore:
       - "**.md"
       - .github/workflows/toolchain-archives.yml
+      - .github/workflows/build-toolchain.yml
+      - .github/scripts/collect-build-diagnostics.sh
       - copy_to_dockerhub.sh
       - install_release.sh
       - zprofile
