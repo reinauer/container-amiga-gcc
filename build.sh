@@ -1264,6 +1264,8 @@ build_hosted_version() {
 # also run: each reports its version, and cc1 and as turn a C function into
 # an AmigaOS object.  cc1 and as run directly, because under Vamos the
 # driver doesn't find its libexec directory and can't start cc1.
+# With the host the same as the target, binutils installs as and ld without
+# the m68k-amigaos- prefix; GCC installs its drivers under both names.
 verify_hosted_prefix() (
   local prefix="$1"
   local vamos="${BOOTSTRAP_PREFIX}/bin/vamos"
@@ -1273,8 +1275,8 @@ verify_hosted_prefix() (
   log "Verifying ${prefix}"
   cc1="$(find "${prefix}/libexec/gcc/m68k-amigaos" -name cc1 -type f | head -n 1)"
   [[ -n "$cc1" ]] || die "missing cc1 in ${prefix}"
-  for tool in gcc g++ as ld; do
-    tool="${prefix}/bin/m68k-amigaos-${tool}"
+  for tool in m68k-amigaos-gcc m68k-amigaos-g++ as ld; do
+    tool="${prefix}/bin/${tool}"
     [[ -f "$tool" ]] || die "missing ${tool}"
     file "$tool" | grep -q 'AmigaOS loadseg' || die "not an AmigaOS executable: ${tool}"
   done
@@ -1290,10 +1292,10 @@ verify_hosted_prefix() (
     log "No Vamos in ${BOOTSTRAP_PREFIX}: not running the hosted tools"
     return
   fi
-  for tool in gcc g++ as ld; do
-    out="$("${run[@]}" "${prefix}/bin/m68k-amigaos-${tool}" --version </dev/null 2>/dev/null)" ||
-      die "m68k-amigaos-${tool} --version fails under Vamos"
-    [[ -n "$out" ]] || die "m68k-amigaos-${tool} --version prints nothing under Vamos"
+  for tool in m68k-amigaos-gcc m68k-amigaos-g++ as ld; do
+    out="$("${run[@]}" "${prefix}/bin/${tool}" --version </dev/null 2>/dev/null)" ||
+      die "${tool} --version fails under Vamos"
+    [[ -n "$out" ]] || die "${tool} --version prints nothing under Vamos"
     printf '  %s\n' "${out%%$'\n'*}"
   done
 
@@ -1306,7 +1308,7 @@ verify_hosted_prefix() (
   "${run[@]}" "$cc1" -quiet -O2 sq.c -o sq.s </dev/null ||
     die "cc1 fails under Vamos"
   grep -q '^_sq:' sq.s || die "cc1 under Vamos did not compile sq()"
-  "${run[@]}" "${prefix}/bin/m68k-amigaos-as" sq.s -o sq.o </dev/null ||
+  "${run[@]}" "${prefix}/bin/as" sq.s -o sq.o </dev/null ||
     die "as fails under Vamos"
   file sq.o | grep -q 'AmigaOS object' || die "as under Vamos did not make an AmigaOS object"
   printf '  cc1 and as compile under Vamos\n'
